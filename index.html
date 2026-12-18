@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>同じ窓</title>
+<style>
+  :root { --ink:#2b2a28; --mute:#8a857d; --paper:#f6f3ee; --line:#ddd6cb; --accent:#5b6e7a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink);
+         font-family: "Hiragino Mincho ProN","Yu Mincho",serif; line-height:1.8; }
+  main { max-width:760px; margin:0 auto; padding:24px 18px 64px; }
+  h1 { font-weight:normal; font-size:1.5rem; letter-spacing:.2em; margin:8px 0 2px; }
+  .lead { color:var(--mute); font-size:.9rem; margin:0 0 20px; }
+  nav { display:flex; gap:12px; border-bottom:1px solid var(--line); margin-bottom:18px; }
+  nav button { background:none; border:none; padding:8px 2px; font:inherit; color:var(--mute); cursor:pointer; }
+  nav button[aria-selected="true"] { color:var(--ink); border-bottom:2px solid var(--accent); }
+  section[hidden] { display:none; }
+  label { display:block; font-size:.9rem; color:var(--mute); margin:14px 0 4px; }
+  input[type=text], select { width:100%; padding:8px; font:inherit; border:1px solid var(--line); background:#fff; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  button.act { font:inherit; padding:8px 16px; border:1px solid var(--accent); background:#fff; color:var(--accent); cursor:pointer; }
+  button.act:disabled { opacity:.4; cursor:default; }
+  button.soft { font:inherit; font-size:.85rem; background:none; border:none; color:var(--mute); text-decoration:underline; cursor:pointer; padding:2px; }
+  .preview img, .pair img, .shelf img { width:100%; display:block; background:#e9e4dc; }
+  .preview { max-width:360px; margin-top:8px; }
+  .pair { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:16px; }
+  .pair figure, .shelf figure { margin:0; }
+  figcaption { font-size:.9rem; margin-top:4px; }
+  figcaption .d { color:var(--mute); font-size:.8rem; display:block; }
+  .note { font-size:.8rem; color:var(--mute); margin-top:22px; }
+  .shelf h3 { font-weight:normal; font-size:1.05rem; margin:22px 0 6px; }
+  .shelf .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
+  .shelf figure { border:1px solid var(--line); background:#fff; padding:6px; }
+  .shelf .tools { display:flex; justify-content:space-between; align-items:center; }
+  .msg { min-height:1.6em; color:var(--accent); font-size:.9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>同じ窓</h1>
+  <p class="lead">同じ景色に、もう一度会ったときのための帖。先に今日の一行を書いて、それから前の一枚と並べます。</p>
+
+  <nav role="tablist">
+    <button id="tab-write" role="tab" aria-selected="true">今日の一枚</button>
+    <button id="tab-shelf" role="tab" aria-selected="false">しまってある帖</button>
+  </nav>
+
+  <section id="write">
+    <label for="place">場所の呼び名</label>
+    <select id="place"></select>
+    <div id="newPlaceBox" hidden>
+      <label for="newPlace">新しい呼び名（自分にだけわかる名前で）</label>
+      <input id="newPlace" type="text" maxlength="40" placeholder="たとえば　角の家の窓">
+    </div>
+
+    <label for="photo">写真を一枚</label>
+    <input id="photo" type="file" accept="image/*">
+    <div><button class="soft" id="useSample">写真がないときは、作例の絵を使う</button></div>
+    <div class="preview" id="preview"></div>
+
+    <label for="line">今日は、何が違ったか（一行）</label>
+    <input id="line" type="text" maxlength="80" placeholder="">
+    <div class="row" style="margin-top:12px">
+      <button class="act" id="save" disabled>置く</button>
+      <button class="act" id="same" disabled>同じだった、と置く</button>
+    </div>
+    <div class="msg" id="msg" aria-live="polite"></div>
+    <div id="result"></div>
+    <p class="note">前の記録は、今日の一行を置いたあとにだけ出てきます。写真は取り込むときに描き直すので、撮った日時や位置の情報は残りません。ただ、写っている看板や建物から場所がわかることはあります。記録はこの端末のブラウザの中にだけあり、どこにも送られません。</p>
+  </section>
+
+  <section id="shelf" hidden>
+    <p class="lead">ここは、自分で開いたときだけ見える棚です。二枚を選ぶと、並べて書き出せます。</p>
+    <div class="row">
+      <button class="act" id="export" disabled>選んだ二枚を書き出す</button>
+      <button class="soft" id="addSamples">作例（三度会った窓）を棚に入れる</button>
+    </div>
+    <div class="msg" id="shelfMsg" aria-live="polite"></div>
+    <div id="shelfList" class="shelf"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+(function () {
+  var DB_NAME = "onaji-mado", DB_VER = 1, MAX_SIDE = 1600, NEW = "__new__";
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { photo: null, selected: [] };
+
+  // ---------- IndexedDB ----------
+  function openDB() {
+    return new Promise(function (res, rej) {
+      var r = indexedDB.open(DB_NAME, DB_VER);
+      r.onupgradeneeded = function () {
+        var db = r.result;
+        if (!db.objectStoreNames.contains("places")) db.createObjectStore("places", { keyPath: "id", autoIncrement: true });
+        if (!db.objectStoreNames.contains("visits")) {
+          var v = db.createObjectStore("visits", { keyPath: "id", autoIncrement: true });
+          v.createIndex("place", "placeId");
+        }
+      };
+      r.onsuccess = function () { res(r.result); };
+      r.onerror = function () { rej(r.error); };
+    });
+  }
+  function tx(stores, mode, fn) {
+    return openDB().then(function (db) {
+      return new Promise(function (res, rej) {
+        var t = db.transaction(stores, mode), out;
+        Promise.resolve(fn(t)).then(function (v) { out = v; });
+        t.oncomplete = function () { db.close(); res(out); };
+        t.onerror = function () { db.close(); rej(t.error); };
+        t.onabort = function () { db.close(); rej(t.error); };
+      });
+    });
+  }
+  function req(r) { return new Promise(function (res, rej) { r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
+  var store = {
+    places: function () { return tx(["places"], "readonly", function (t) { return req(t.objectStore("places").getAll()); }); },
+    addPlace: function (name) { return tx(["places"], "readwrite", function (t) { return req(t.objectStore("places").add({ name: name, created: Date.now() })); }); },
+    visits: function (placeId) {
+      return tx(["visits"], "readonly", function (t) {
+        var s = t.objectStore("visits");
+        return req(placeId == null ? s.getAll() : s.index("place").getAll(placeId));
+      });
+    },
+    addVisit: function (v) { return tx(["visits"], "readwrite", function (t) { return req(t.objectStore("visits").add(v)); }); },
+    getVisit: function (id) { return tx(["visits"], "readonly", function (t) { return req(t.objectStore("visits").get(id)); }); },
+    delVisit: function (id) { return tx(["visits"], "readwrite", function (t) { return req(t.objectStore("visits").delete(id)); }); },
+    delPlace: function (id) {
+      return tx(["places", "visits"], "readwrite", function (t) {
+        var vs = t.objectStore("visits");
+        return req(vs.index("place").getAllKeys(id)).then(function (keys) {
+          keys.forEach(function (k) { vs.delete(k); });
+          return req(t.objectStore("places").delete(id));
+        });
+      });
+    }
+  };
+
+  // ---------- 画像：描き直して EXIF/GPS を落とす ----------
+  function loadImage(src) {
+    return new Promise(function (res, rej) {
+      var im = new Image();
+      im.onload = function () { res(im); };
+      im.onerror = function () { rej(new Error("画像を読めませんでした")); };
+      im.src = src;
+    });
+  }
+  function readAsDataURL(file) {
+    return new Promise(function (res, rej) {
+      var fr = new FileReader();
+      fr.onload = function () { res(fr.result); };
+      fr.onerror = function () { rej(fr.error); };
+      fr.readAsDataURL(file);
+    });
+  }
+  function reencode(src) {
+    return loadImage(src).then(function (im) {
+      var w = im.naturalWidth || im.width, h = im.naturalHeight || im.height;
+      var k = Math.min(1, MAX_SIDE / Math.max(w, h));
+      var c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+      c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+      return { data: c.toDataURL("image/jpeg", 0.85), w: c.width, h: c.height };
+    });
+  }
+
+  // ---------- 作例：ページの中で描く架空の窓 ----------
+  function drawScene(variant) {
+    var c = document.createElement("canvas"); c.width = 800; c.height = 600;
+    var g = c.getContext("2d");
+    var sky = ["#cfdbe3", "#e8d6c0", "#9aa7b6"][variant % 3];
+    g.fillStyle = sky; g.fillRect(0, 0, 800, 600);
+    g.fillStyle = "#c9b8a2"; g.fillRect(140, 90, 520, 510);          // 壁
+    g.fillStyle = "#7d6a58"; g.fillRect(150, 560, 500, 40);          // 生け垣の影
+    g.fillStyle = variant === 1 ? "#f2d79a" : "#3c4650";             // 窓の中（灯り）
+    g.fillRect(300, 200, 200, 230);
+    g.strokeStyle = "#f6f3ee"; g.lineWidth = 12;
+    g.strokeRect(300, 200, 200, 230);
+    g.beginPath(); g.moveTo(400, 200); g.lineTo(400, 430); g.moveTo(300, 315); g.lineTo(500, 315); g.stroke();
+    g.fillStyle = "#6b5a4a"; g.fillRect(285, 430, 230, 16);           // 窓台
+    if (variant === 2) {                                             // 窓台の猫
+      g.fillStyle = "#2b2a28";
+      g.beginPath(); g.ellipse(450, 410, 34, 22, 0, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(478, 392, 14, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.moveTo(468, 382); g.lineTo(472, 368); g.lineTo(478, 380); g.moveTo(482, 380); g.lineTo(488, 368); g.lineTo(491, 384); g.fill();
+    }
+    g.fillStyle = variant === 0 ? "#7f9a6a" : "#b58a4e";             // 木（季節）
+    g.beginPath(); g.arc(640, 160, 90, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#5a4636"; g.fillRect(630, 230, 20, 330);
+    return c.toDataURL("image/jpeg", 0.85);
+  }
+  var SAMPLES = [
+    { line: "はじめて気づいた窓。木はまだ緑だった。", days: 40 },
+    { line: "夕方、窓に灯りがついていた。木が色づいている。", days: 18 },
+    { line: "窓台に黒い猫。こちらを見なかった。", days: 2 }
+  ];
+
+  // ---------- 画面 ----------
+  function fmt(t) { var d = new Date(t); return d.getFullYear() + "年" + (d.getMonth() + 1) + "月" + d.getDate() + "日"; }
+  function el(tag, attrs, kids) {
+    var e = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) { if (k === "text") e.textContent = attrs[k]; else e.setAttribute(k, attrs[k]); });
+    (kids || []).forEach(function (k) { e.appendChild(k); });
+    return e;
+  }
+  function figure(v, label) {
+    return el("figure", { "data-visit": String(v.id) }, [
+      el("img", { src: v.photo, alt: label + "の一枚" }),
+      el("figcaption", {}, [el("span", { class: "d", text: label + "　" + fmt(v.date) }), el("span", { text: v.same ? "同じだった。" : v.line })])
+    ]);
+  }
+
+  function refreshPlaces(selectId) {
+    return store.places().then(function (ps) {
+      var sel = $("place"); sel.innerHTML = "";
+      ps.sort(function (a, b) { return a.name.localeCompare(b.name, "ja"); });
+      ps.forEach(function (p) { sel.appendChild(el("option", { value: String(p.id), text: p.name })); });
+      sel.appendChild(el("option", { value: NEW, text: "（新しい場所）" }));
+      if (selectId != null) sel.value = String(selectId);
+      else if (!ps.length) sel.value = NEW;
+      $("newPlaceBox").hidden = sel.value !== NEW;
+      updateButtons();
+    });
+  }
+  function updateButtons() {
+    var placeOk = $("place").value !== NEW || $("newPlace").value.trim() !== "";
+    var ready = !!state.photo && placeOk;
+    $("save").disabled = !(ready && $("line").value.trim() !== "");
+    $("same").disabled = !ready;
+  }
+  function setPhoto(p) {
+    state.photo = p;
+    var pv = $("preview"); pv.innerHTML = "";
+    if (p) pv.appendChild(el("img", { src: p.data, alt: "今日の一枚" }));
+    updateButtons();
+  }
+
+  function place() {
+    var v = $("place").value;
+    if (v !== NEW) return Promise.resolve(Number(v));
+    var name = $("newPlace").value.trim();
+    return store.places().then(function (ps) {
+      var hit = ps.filter(function (p) { return p.name === name; })[0];
+      return hit ? hit.id : store.addPlace(name);
+    });
+  }
+
+  function put(same) {
+    var line = $("line").value.trim(), photo = state.photo, placeId;
+    $("save").disabled = $("same").disabled = true;
+    return place().then(function (pid) {
+      placeId = pid;
+      // 置く前に前回を「読む」だけで、画面には出さない
+      return store.visits(pid);
+    }).then(function (before) {
+      var rec = { placeId: placeId, date: Date.now(), line: same ? "" : line, same: !!same, photo: photo.data, w: photo.w, h: photo.h };
+      return store.addVisit(rec).then(function (id) { rec.id = id; return { rec: rec, before: before }; });
+    }).then(function (r) {
+      setPhoto(null); $("photo").value = ""; $("line").value = ""; $("newPlace").value = "";
+      var prev = r.before.sort(function (a, b) { return b.date - a.date; })[0];
+      var res = $("result"); res.innerHTML = "";
+      if (prev) {
+        res.appendChild(el("div", { class: "pair" }, [figure(prev, "前に会ったとき"), figure(r.rec, "今日")]));
+        $("msg").textContent = "置きました。前の一枚と並べます。";
+      } else {
+        res.appendChild(el("div", { class: "pair" }, [figure(r.rec, "今日")]));
+        $("msg").textContent = "置きました。はじめての一枚です。次にここへ来たら、並べて見られます。";
+      }
+      return refreshPlaces(placeId);
+    });
+  }
+
+  function onPlaceChange() {
+    $("newPlaceBox").hidden = $("place").value !== NEW;
+    $("result").innerHTML = ""; $("msg").textContent = "";
+    updateButtons();
+  }
+
+  // ---------- 棚 ----------
+  function renderShelf() {
+    return Promise.all([store.places(), store.visits(null)]).then(function (r) {
+      var ps = r[0], vs = r[1], box = $("shelfList"); box.innerHTML = "";
+      var alive = {}; vs.forEach(function (v) { alive[v.id] = true; });
+      state.selected = state.selected.filter(function (id) { return alive[id]; });
+      if (!ps.length) box.appendChild(el("p", { class: "lead", text: "まだ何もしまってありません。" }));
+      ps.forEach(function (p) {
+        var mine = vs.filter(function (v) { return v.placeId === p.id; }).sort(function (a, b) { return a.date - b.date; });
+        var delP = el("button", { class: "soft", "data-del-place": String(p.id), text: "この場所ごと消す" });
+        var head = el("div", { class: "tools" }, [el("h3", { text: p.name + "（" + mine.length + "）" }), delP]);
+        var grid = el("div", { class: "grid" });
+        mine.forEach(function (v) {
+          var f = figure(v, fmt(v.date) === fmt(Date.now()) ? "今日" : "");
+          var cb = el("input", { type: "checkbox", "data-pick": String(v.id), "aria-label": "書き出しに選ぶ" });
+          if (state.selected.indexOf(v.id) >= 0) cb.checked = true;
+          f.appendChild(el("div", { class: "tools" }, [el("label", {}, [cb, document.createTextNode(" 選ぶ")]), el("button", { class: "soft", "data-del": String(v.id), text: "消す" })]));
+          grid.appendChild(f);
+        });
+        box.appendChild(head); box.appendChild(grid);
+      });
+      $("export").disabled = state.selected.length !== 2;
+    });
+  }
+  function onShelfClick(e) {
+    var t = e.target;
+    if (t.hasAttribute("data-pick")) {
+      var id = Number(t.getAttribute("data-pick"));
+      if (t.checked) { state.selected.push(id); if (state.selected.length > 2) state.selected.shift(); }
+      else state.selected = state.selected.filter(function (x) { return x !== id; });
+      return renderShelf();
+    }
+    if (t.hasAttribute("data-del")) {
+      if (!confirm("この一枚と一行を消します。もとに戻せません。")) return;
+      return store.delVisit(Number(t.getAttribute("data-del"))).then(function () { $("shelfMsg").textContent = "消しました。"; return Promise.all([renderShelf(), refreshPlaces()]); });
+    }
+    if (t.hasAttribute("data-del-place")) {
+      if (!confirm("この場所の記録を、写真ごとすべて消します。もとに戻せません。")) return;
+      return store.delPlace(Number(t.getAttribute("data-del-place"))).then(function () { $("shelfMsg").textContent = "消しました。"; $("result").innerHTML = ""; return Promise.all([renderShelf(), refreshPlaces()]); });
+    }
+  }
+  function exportPair() {
+    var ids = state.selected.slice();
+    if (ids.length !== 2) return Promise.resolve(null);
+    return Promise.all(ids.map(store.getVisit)).then(function (vs) {
+      if (vs.some(function (v) { return !v; })) { state.selected = []; return renderShelf().then(function () { return null; }); }
+      vs.sort(function (a, b) { return a.date - b.date; });
+      return Promise.all(vs.map(function (v) { return loadImage(v.photo); })).then(function (ims) {
+        var W = 600, gap = 24, pad = 24, capH = 70;
+        var hs = ims.map(function (im) { return Math.round(W * (im.naturalHeight || im.height) / (im.naturalWidth || im.width)); });
+        var H = Math.max(hs[0], hs[1]);
+        var c = document.createElement("canvas"); c.width = pad * 2 + W * 2 + gap; c.height = pad * 2 + H + capH;
+        var g = c.getContext("2d"); g.fillStyle = "#f6f3ee"; g.fillRect(0, 0, c.width, c.height);
+        vs.forEach(function (v, i) {
+          var x = pad + i * (W + gap);
+          g.drawImage(ims[i], x, pad, W, hs[i]);
+          g.fillStyle = "#8a857d"; g.font = "16px serif"; g.fillText(fmt(v.date), x, pad + H + 26);
+          g.fillStyle = "#2b2a28"; g.font = "20px serif"; g.fillText(v.same ? "同じだった。" : v.line, x, pad + H + 54);
+        });
+        var a = el("a", { href: c.toDataURL("image/png"), download: "onaji-mado.png", "data-ids": vs.map(function (v) { return v.id; }).join(",") });
+        document.body.appendChild(a); a.click(); a.remove();
+        $("shelfMsg").textContent = "二枚を一つの画像にして書き出しました。";
+        return a;
+      });
+    });
+  }
+  function addSamples() {
+    var name = "作例：三度会った窓";
+    return store.places().then(function (ps) {
+      if (ps.some(function (p) { return p.name === name; })) return null;
+      return store.addPlace(name).then(function (pid) {
+        var chain = Promise.resolve();
+        SAMPLES.forEach(function (s, i) {
+          chain = chain.then(function () {
+            return store.addVisit({ placeId: pid, date: Date.now() - s.days * 864e5, line: s.line, same: false, photo: drawScene(i), w: 800, h: 600 });
+          });
+        });
+        return chain;
+      });
+    }).then(function () { $("shelfMsg").textContent = "作例を入れました。"; return Promise.all([renderShelf(), refreshPlaces()]); });
+  }
+
+  function show(which) {
+    var w = which === "write";
+    $("write").hidden = !w; $("shelf").hidden = w;
+    $("tab-write").setAttribute("aria-selected", String(w)); $("tab-shelf").setAttribute("aria-selected", String(!w));
+    if (!w) return renderShelf();
+    $("shelfList").innerHTML = "";              // 棚を閉じたら中身も畳む
+    return Promise.resolve();
+  }
+
+  $("tab-write").addEventListener("click", function () { show("write"); });
+  $("tab-shelf").addEventListener("click", function () { show("shelf"); });
+  $("place").addEventListener("change", onPlaceChange);
+  $("newPlace").addEventListener("input", updateButtons);
+  $("line").addEventListener("input", updateButtons);
+  $("photo").addEventListener("change", function () {
+    var f = $("photo").files[0]; if (!f) return setPhoto(null);
+    $("msg").textContent = "描き直しています…";
+    readAsDataURL(f).then(reencode).then(function (p) { $("msg").textContent = ""; setPhoto(p); })
+      .catch(function (e) { $("msg").textContent = e.message; setPhoto(null); });
+  });
+  $("useSample").addEventListener("click", function () {
+    reencode(drawScene(Math.floor(Math.random() * 3))).then(setPhoto);
+  });
+  $("save").addEventListener("click", function () { put(false); });
+  $("same").addEventListener("click", function () { put(true); });
+  $("shelfList").addEventListener("click", onShelfClick);
+  $("export").addEventListener("click", exportPair);
+  $("addSamples").addEventListener("click", addSamples);
+
+  window.__onajiMado = { ready: refreshPlaces(), put: put, renderShelf: renderShelf, exportPair: exportPair, addSamples: addSamples, reencode: reencode, readAsDataURL: readAsDataURL, store: store, show: show };
+})();
+</script>
+</body>
+</html>
